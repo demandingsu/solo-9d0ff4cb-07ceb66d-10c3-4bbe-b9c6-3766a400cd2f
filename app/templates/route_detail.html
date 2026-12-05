@@ -14,7 +14,7 @@
 
   <h2 style="margin-top:18px;">手点顺序与备选点</h2>
   <table>
-    <thead><tr><th>步</th><th>手点</th><th>坐标</th><th>手点状态</th><th>备选点（最多 4 个）</th></tr></thead>
+    <thead><tr><th>步</th><th>手点</th><th>坐标</th><th>实际状态 / 原因</th><th>备选点（最多 4 个）</th></tr></thead>
     <tbody>
     {% for s in steps %}
       <tr>
@@ -23,12 +23,15 @@
         <td>({{ s.hold.x }}, {{ s.hold.y }})</td>
         <td>
           <span class="pill {{ 'on' if s.hold.active else 'off' }}">
-            {{ '启用' if s.hold.active else '停用' }}
+            {{ '可用' if s.hold.active else '不可用' }}
           </span>
+          {% for reason in s.hold.reasons %}<span class="pill off">{{ reason }}</span>{% endfor %}
         </td>
         <td>
           {% for c in s.candidates %}
-            <span class="pill {{ 'on' if c.active else 'off' }}">{{ c.name }}</span>
+            <span class="pill {{ 'on' if c.active else 'off' }}">
+              {{ c.name }}{% if not c.active %}（{{ c.reasons|join('、') }}）{% endif %}
+            </span>
           {% else %}<span class="muted">无</span>{% endfor %}
         </td>
       </tr>

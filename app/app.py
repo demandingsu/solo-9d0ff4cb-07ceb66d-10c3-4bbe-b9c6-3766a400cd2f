@@ -40,6 +40,19 @@ def wall_bounds(holds):
     }
 
 
+def wall_bounds_with_zones(holds, zones):
+    xs = [h["x"] for h in holds]
+    ys = [h["y"] for h in holds]
+    xs += [z["x1"] for z in zones] + [z["x2"] for z in zones]
+    ys += [z["y1"] for z in zones] + [z["y2"] for z in zones]
+    xs = xs or [0]
+    ys = ys or [0]
+    return {
+        "w": max(720, max(xs) + 60),
+        "h": max(520, max(ys) + 60),
+    }
+
+
 def trial_view(holds, steps, trial_seq):
     """构造试排展示数据：每步替换情况、替换点离原点距离、改后各步间距。"""
     rows = []
@@ -78,19 +91,19 @@ def trial_view(holds, steps, trial_seq):
 @app.get("/")
 def index():
     conn = get_db()
-    holds = [dict(h) for h in repo.list_holds(conn)]
-    for h in holds:
-        h["active"] = bool(h["active"])
+    holds = repo.hold_view(conn)  # active 为实际可用状态，reasons 为全部停用原因
+    zones = [dict(z) for z in repo.list_active_zones(conn)]
     routes = [dict(r) for r in repo.list_routes(conn)]
     return render_template(
         "index.html",
         holds=holds,
+        zones=zones,
         routes=routes,
-        bounds=wall_bounds(holds),
+        bounds=wall_bounds_with_zones(holds, zones),
     )
 
 
-# ---------- 岩点录入 / 停用 / 启用 ----------
+# ---------- 岩点录入 / 人工停用 / 人工启用 ----------
 
 @app.post("/holds")
 def create_hold():
@@ -108,9 +121,22 @@ def create_hold():
     if repo.get_hold_by_name(conn, name):
         flash(f"岩点 {name} 已存在", "error")
         return redirect(url_for("index"))
-    repo.create_hold(conn, name, x, y)
-    conn.commit()
-    flash(f"岩点 {name} 已录入", "ok")
+    try:
+        hold_id = repo.create_hold(conn, name, x, y)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        flash("岩点录入失败，数据保留原状", "error")
+        return redirect(url_for("index"))
+    # 封闭期间录入：若落在生效封闭区内，照样归入并立即不可用
+    view = next((h for h in repo.hold_view(conn) if h["id"] == hold_id), None)
+    if view and not view["active"]:
+        flash(
+            f"岩点 {name} 已录入，但位于封闭区内（原因：{'、'.join(view['reasons'])}），当前不可用",
+            "warn",
+        )
+    else:
+        flash(f"岩点 {name} 已录入", "ok")
     return redirect(url_for("index"))
 
 
@@ -120,20 +146,102 @@ def toggle_hold(hold_id):
     holds = repo.hold_map(conn)
     if hold_id not in holds:
         abort(404)
-    target_active = not holds[hold_id]["active"]
-    if target_active:
-        repo.set_hold_active(conn, hold_id, True)
-        flash(f"岩点 {holds[hold_id]['name']} 已重新启用（线路需另行复核恢复）", "ok")
-    else:
-        affected = repo.set_hold_active(conn, hold_id, False)
-        if affected:
+    target_manual_on = not holds[hold_id]["manual_active"]
+    try:
+        if target_manual_on:
+            repo.set_hold_active(conn, hold_id, True)
+            conn.commit()
             flash(
-                f"岩点 {holds[hold_id]['name']} 已停用，{len(affected)} 条线路立即下架："
-                + "、".join(f"#{rid}" for rid in affected),
-                "warn",
+                f"岩点 {holds[hold_id]['name']} 已人工启用（线路需另行复核恢复）",
+                "ok",
             )
         else:
-            flash(f"岩点 {holds[hold_id]['name']} 已停用，当前没有线路使用它", "ok")
+            affected = repo.set_hold_active(conn, hold_id, False)
+            conn.commit()
+            if affected:
+                flash(
+                    f"岩点 {holds[hold_id]['name']} 已人工停用，{len(affected)} 条线路立即下架："
+                    + "、".join(f"#{rid}" for rid in affected),
+                    "warn",
+                )
+            else:
+                flash(
+                    f"岩点 {holds[hold_id]['name']} 已人工停用，当前没有在用线路使用它",
+                    "ok",
+                )
+    except Exception:
+        conn.rollback()
+        flash("操作失败，数据保留原状", "error")
+    return redirect(url_for("index"))
+
+
+# ---------- 封闭区登记 / 解除 ----------
+
+@app.post("/zones")
+def create_zone():
+    conn = get_db()
+    name = request.form.get("name", "").strip()
+    if not name:
+        flash("封闭区名称不能为空", "error")
+        return redirect(url_for("index"))
+    try:
+        ax = float(request.form.get("x1", ""))
+        ay = float(request.form.get("y1", ""))
+        bx = float(request.form.get("x2", ""))
+        by = float(request.form.get("y2", ""))
+    except (TypeError, ValueError):
+        flash("两角坐标必须是数字", "error")
+        return redirect(url_for("index"))
+    if not all(math.isfinite(v) for v in (ax, ay, bx, by)):
+        flash("坐标必须是有限数字", "error")
+        return redirect(url_for("index"))
+    try:
+        _, affected = repo.create_zone(conn, name, ax, ay, bx, by)
+        conn.commit()
+    except ValueError as exc:
+        conn.rollback()
+        flash(str(exc), "error")
+        return redirect(url_for("index"))
+    except Exception:
+        conn.rollback()
+        flash("封闭区登记失败，数据保留原状", "error")
+        return redirect(url_for("index"))
+    if affected:
+        flash(
+            f"封闭区 {name} 已登记，区内岩点全部不可用，{len(affected)} 条线路立即下架："
+            + "、".join(f"#{rid}" for rid in affected),
+            "warn",
+        )
+    else:
+        flash(f"封闭区 {name} 已登记，区内岩点全部不可用", "ok")
+    return redirect(url_for("index"))
+
+
+@app.post("/zones/<int:zone_id>/release")
+def release_zone(zone_id):
+    conn = get_db()
+    try:
+        zone_name, recovered = repo.release_zone(conn, zone_id)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        flash("封闭区解除失败，数据保留原状", "error")
+        return redirect(url_for("index"))
+    if zone_name is None:
+        flash("该封闭区不存在或已解除", "error")
+        return redirect(url_for("index"))
+    if recovered:
+        flash(
+            f"封闭区 {zone_name} 已解除，岩点 {'、'.join('#' + str(h) for h in recovered)} "
+            "恢复实际可用；线路不会自动复开，仍需教练确认",
+            "ok",
+        )
+    else:
+        flash(
+            f"封闭区 {zone_name} 已解除；区内岩点仍有其他停用原因，暂无岩点恢复可用，"
+            "线路仍需教练确认复开",
+            "warn",
+        )
     return redirect(url_for("index"))
 
 
@@ -142,7 +250,7 @@ def toggle_hold(hold_id):
 @app.get("/routes/new")
 def new_route():
     conn = get_db()
-    holds = [dict(h) for h in repo.list_holds(conn) if h["active"]]
+    holds = [h for h in repo.hold_view(conn) if h["active"]]
     return render_template(
         "route_form.html", holds=holds, max_steps=MAX_STEPS, max_candidates=MAX_CANDIDATES
     )

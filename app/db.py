@@ -44,6 +44,17 @@ CREATE TABLE IF NOT EXISTS route_trial (
     payload    TEXT NOT NULL,  -- 试排后完整手点序列的 hold_id JSON 数组
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
+
+CREATE TABLE IF NOT EXISTS closure_zone (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,              -- 生效中的封闭区名称在应用层保证唯一
+    x1         REAL NOT NULL,              -- 归一化后的左下角/最小角
+    y1         REAL NOT NULL,
+    x2         REAL NOT NULL,              -- 归一化后的右上角/最大角
+    y2         REAL NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    released_at TEXT                        -- NULL 表示生效中，否则为解除时间
+);
 """
 
 

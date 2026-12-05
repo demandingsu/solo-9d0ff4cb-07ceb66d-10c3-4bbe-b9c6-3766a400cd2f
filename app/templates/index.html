@@ -3,8 +3,19 @@
 {% block body %}
 
 <div class="card">
-  <h2>墙面岩点（共 {{ holds|length }} 个，停用 {{ holds|rejectattr('active')|list|length }} 个）</h2>
-  <svg class="wall" width="{{ bounds.w }}" height="{{ bounds.h }}" role="img" aria-label="墙面岩点分布">
+  <h2>
+    墙面岩点（共 {{ holds|length }} 个，实际不可用
+    {{ holds|rejectattr('active')|list|length }} 个）
+    {% if zones %}｜生效封闭区 {{ zones|length }} 个{% endif %}
+  </h2>
+  <svg class="wall" width="{{ bounds.w }}" height="{{ bounds.h }}" role="img" aria-label="墙面岩点分布与封闭区">
+    {% for z in zones %}
+      <rect x="{{ z.x1 }}" y="{{ z.y1 }}"
+            width="{{ z.x2 - z.x1 }}" height="{{ z.y2 - z.y1 }}"
+            fill="rgba(239,68,68,0.14)" stroke="#b91c1c" stroke-width="2"
+            stroke-dasharray="8 5" rx="6"/>
+      <text x="{{ z.x1 + 6 }}" y="{{ z.y1 + 16 }}" class="zone-label">🚧 {{ z.name }}</text>
+    {% endfor %}
     {% for h in holds %}
       <circle cx="{{ h.x }}" cy="{{ h.y }}" r="17"
               fill="{{ '#86efac' if h.active else '#d1d5db' }}"
@@ -12,6 +23,56 @@
       <text x="{{ h.x }}" y="{{ h.y + 4 }}" text-anchor="middle" class="hold-label">{{ h.name }}</text>
     {% endfor %}
   </svg>
+  <p class="note">
+    红框为生效中的检修封闭区（矩形边界也算区内）；灰点为实际不可用岩点，
+    人工停用与封闭区可同时生效。
+  </p>
+</div>
+
+<div class="card">
+  <h2>登记封闭区（矩形两角坐标，边界算区内）</h2>
+  <form method="post" action="{{ url_for('create_zone') }}" class="grid-form">
+    <label>封闭区名称 <input name="name" required placeholder="如 东区检修"></label>
+    <label>角点一 X <input name="x1" type="number" step="0.1" required></label>
+    <label>角点一 Y <input name="y1" type="number" step="0.1" required></label>
+    <label>角点二 X <input name="x2" type="number" step="0.1" required></label>
+    <label>角点二 Y <input name="y2" type="number" step="0.1" required></label>
+    <button type="submit" class="red">登记封闭</button>
+  </form>
+  <p class="note">
+    登记后区内岩点立即不可用，涉及的在用线路（手点和备选都算）同时下架；
+    封闭期间新录入且落在区内的岩点照样归入封闭区。办理失败时数据保留原状。
+  </p>
+</div>
+
+<div class="card">
+  <h2>生效中的封闭区（{{ zones|length }} 个，可单独解除）</h2>
+  <table>
+    <thead><tr><th>ID</th><th>名称</th><th>角点一</th><th>角点二</th><th>登记时间</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for z in zones %}
+      <tr>
+        <td>{{ z.id }}</td>
+        <td>🚧 {{ z.name }}</td>
+        <td>({{ z.x1 }}, {{ z.y1 }})</td>
+        <td>({{ z.x2 }}, {{ z.y2 }})</td>
+        <td class="muted">{{ z.created_at }}</td>
+        <td>
+          <form class="inline" method="post"
+                action="{{ url_for('release_zone', zone_id=z.id) }}">
+            <button class="green" type="submit">解除封闭</button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">当前没有生效中的封闭区。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">
+    只解除一项时，仍有其他原因（人工停用或其他封闭区）的岩点保持不可用；
+    解除封闭不会自动复开线路，线路仍由教练确认复开。
+  </p>
 </div>
 
 <div class="card">
@@ -22,32 +83,43 @@
     <label>Y 坐标 <input name="y" type="number" step="0.1" required></label>
     <button type="submit">添加岩点</button>
   </form>
-  <p class="note">停用岩点后，所有把它用作手点或备选点的线路会立即下架。</p>
+  <p class="note">封闭期间录入的岩点若落在生效封闭区内，照样归入并立即不可用。</p>
 </div>
 
 <div class="card">
   <h2>岩点列表</h2>
   <table>
-    <thead><tr><th>ID</th><th>名称</th><th>X</th><th>Y</th><th>状态</th><th>操作</th></tr></thead>
+    <thead>
+      <tr><th>ID</th><th>名称</th><th>X</th><th>Y</th><th>实际状态</th><th>停用原因（可多项叠加）</th><th>人工操作</th></tr>
+    </thead>
     <tbody>
     {% for h in holds %}
       <tr>
         <td>{{ h.id }}</td><td>{{ h.name }}</td><td>{{ h.x }}</td><td>{{ h.y }}</td>
         <td>
           <span class="pill {{ 'on' if h.active else 'off' }}">
-            {{ '启用' if h.active else '停用' }}
+            {{ '可用' if h.active else '不可用' }}
           </span>
         </td>
         <td>
+          {% if h.reasons %}
+            {% for reason in h.reasons %}
+              <span class="pill off">{{ reason }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="muted">—</span>
+          {% endif %}
+        </td>
+        <td>
           <form class="inline" method="post" action="{{ url_for('toggle_hold', hold_id=h.id) }}">
-            <button class="{{ 'red' if h.active else 'green' }}" type="submit">
-              {{ '停用' if h.active else '重新启用' }}
+            <button class="{{ 'red' if h.manual_active else 'green' }}" type="submit">
+              {{ '人工停用' if h.manual_active else '人工启用' }}
             </button>
           </form>
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="6" class="muted">还没有岩点，先在上方录入。</td></tr>
+      <tr><td colspan="7" class="muted">还没有岩点，先在上方录入。</td></tr>
     {% endfor %}
     </tbody>
   </table>

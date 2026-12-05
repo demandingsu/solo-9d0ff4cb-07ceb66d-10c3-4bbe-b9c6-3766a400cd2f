@@ -3,6 +3,7 @@
 运行：.venv/bin/python -I test_smoke.py
 """
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,7 @@ class ClimbingWallTests(unittest.TestCase):
             conn.commit()
 
     def setUp(self):
-        # 每个用例前把所有岩点恢复启用
+        # 每个用例前把所有岩点恢复启用，并清空线路与封闭区
         with app.app_context():
             conn = get_db()
             conn.execute("UPDATE hold SET active = 1")
@@ -50,6 +51,7 @@ class ClimbingWallTests(unittest.TestCase):
             conn.execute("DELETE FROM route_step")
             conn.execute("DELETE FROM route_trial")
             conn.execute("DELETE FROM route")
+            conn.execute("DELETE FROM closure_zone")
             conn.commit()
 
     def hid(self, name):
@@ -275,6 +277,265 @@ class ClimbingWallTests(unittest.TestCase):
         delisted = self.client.get(f"/routes/{route_id}")
         self.assertEqual(delisted.status_code, 200)
         self.assertIn("开始试排", delisted.get_data(as_text=True))
+
+    # ---------- 封闭区 ----------
+
+    def zone_form(self, name, x1, y1, x2, y2):
+        return self.client.post(
+            "/zones",
+            data={"name": name, "x1": x1, "y1": y1, "x2": x2, "y2": y2},
+            follow_redirects=True,
+        )
+
+    def test_15_zone_delist_boundary_inclusive_and_release(self):
+        # A1(50,50) -> B1(150,50)，跨距 150，在用
+        resp = self.create_route(
+            "R-zone", 150, [[self.hid("A1"), []], [self.hid("B1"), []]]
+        )
+        route_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+
+        # 封闭区恰好把 B1 压在边界上（x 上界 150）：边界算区内
+        body = self.zone_form("Z1", 100, 0, 150, 100).get_data(as_text=True)
+        self.assertIn("封闭区 Z1 已登记", body)
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+            zones = repo.list_active_zones(get_db())
+        self.assertTrue(holds[self.hid("A1")]["active"])
+        self.assertFalse(holds[self.hid("B1")]["active"])
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["Z1"])
+        self.assertEqual(len(zones), 1)
+        self.assertEqual(self.route_row(route_id)["status"], "delisted")
+
+        # 首页能展示封闭区与岩点原因
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Z1", page)
+        self.assertIn("解除封闭", page)
+
+        # 解除后岩点恢复实际可用；线路不自动复开
+        zone_id = zones[0]["id"]
+        self.client.post(f"/zones/{zone_id}/release")
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+            self.assertTrue(holds[self.hid("B1")]["active"])
+            self.assertEqual(holds[self.hid("B1")]["reasons"], [])
+            self.assertEqual(repo.list_active_zones(get_db()), [])
+        self.assertEqual(self.route_row(route_id)["status"], "delisted")
+
+    def test_16_overlapping_zones_partial_release(self):
+        # 两个重叠封闭区，B1 同时落入两区
+        self.zone_form("Z-left", 50, 0, 150, 200)
+        self.zone_form("Z-right", 150, 0, 250, 200)
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+            zones = {z["name"]: z["id"] for z in repo.list_active_zones(get_db())}
+        self.assertFalse(holds[self.hid("B1")]["active"])
+        self.assertEqual(
+            sorted(holds[self.hid("B1")]["reasons"]), ["Z-left", "Z-right"]
+        )
+        # C1 只在 Z-right；A1 只在 Z-left
+        self.assertEqual(holds[self.hid("C1")]["reasons"], ["Z-right"])
+        self.assertEqual(holds[self.hid("A1")]["reasons"], ["Z-left"])
+
+        # 只解除 Z-left：B1 仍被 Z-right 覆盖，保持不可用
+        self.client.post(f"/zones/{zones['Z-left']}/release")
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+        self.assertTrue(holds[self.hid("A1")]["active"])  # A1 只剩无原因
+        self.assertFalse(holds[self.hid("B1")]["active"])
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["Z-right"])
+        self.assertFalse(holds[self.hid("C1")]["active"])
+
+        # 再解除 Z-right：B1、C1 恢复
+        self.client.post(f"/zones/{zones['Z-right']}/release")
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+        self.assertTrue(holds[self.hid("B1")]["active"])
+        self.assertTrue(holds[self.hid("C1")]["active"])
+
+    def test_17_manual_and_zone_stack_and_partial_release(self):
+        # 人工停用 B1，再登记覆盖 B1 的封闭区：两个原因同时生效
+        self.client.post(f"/holds/{self.hid('B1')}/toggle")
+        self.zone_form("Z1", 100, 0, 200, 200)
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+            zone = repo.list_active_zones(get_db())[0]
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["人工停用", "Z1"])
+        self.assertFalse(holds[self.hid("B1")]["active"])
+
+        # 解除封闭区：人工停用仍在，岩点依旧不可用
+        self.client.post(f"/zones/{zone['id']}/release")
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+        self.assertFalse(holds[self.hid("B1")]["active"])
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["人工停用"])
+
+        # 反向顺序：先人工启用（解除人工原因），登记的封闭区仍使岩点不可用
+        self.client.post(f"/holds/{self.hid('B1')}/toggle")  # 人工启用
+        z2 = self.zone_form("Z2", 100, 0, 200, 200)
+        self.assertIn("封闭区 Z2 已登记", z2.get_data(as_text=True))
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+        self.assertFalse(holds[self.hid("B1")]["active"])
+        self.assertTrue(holds[self.hid("B1")]["manual_active"])
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["Z2"])
+
+    def test_18_hold_recorded_during_closure_is_covered(self):
+        # 先封闭 B 列区域，再在区内录入新岩点 N1：照样归入封闭区、不可用
+        self.zone_form("Z1", 100, 0, 200, 300)
+        body = self.client.post(
+            "/holds", data={"name": "N1", "x": 150, "y": 250},
+            follow_redirects=True,
+        ).get_data(as_text=True)
+        self.assertIn("已录入", body)
+        self.assertIn("当前不可用", body)
+        with app.app_context():
+            row = repo.get_hold_by_name(get_db(), "N1")
+            hold_id = row["id"]
+            holds = repo.hold_map(get_db())
+        self.assertTrue(holds[hold_id]["manual_active"])
+        self.assertFalse(holds[hold_id]["active"])
+        self.assertEqual(holds[hold_id]["reasons"], ["Z1"])
+
+        # 录入在区外的岩点 N2 不受影响
+        self.client.post(
+            "/holds", data={"name": "N2", "x": 0, "y": 0}, follow_redirects=True
+        )
+        with app.app_context():
+            n2 = repo.get_hold_by_name(get_db(), "N2")
+            self.assertTrue(repo.hold_map(get_db())[n2["id"]]["active"])
+
+        # 解除后 N1 自动恢复实际可用
+        with app.app_context():
+            zone_id = repo.list_active_zones(get_db())[0]["id"]
+        self.client.post(f"/zones/{zone_id}/release")
+        with app.app_context():
+            self.assertTrue(repo.hold_map(get_db())[hold_id]["active"])
+
+    def test_19_zone_delist_counts_only_newly_unavailable(self):
+        # A1 已人工停用，建线 R1 用 A1（此时建线被拒），改用 B1、C1 建线
+        self.client.post(f"/holds/{self.hid('A1')}/toggle")
+        resp = self.create_route(
+            "R-zone2", 200, [[self.hid("B1"), []], [self.hid("C1"), []]]
+        )
+        route_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+        # 封闭区同时覆盖 A1（早已不可用）和 B1（刚变为不可用）
+        body = self.zone_form("Z1", 0, 0, 150, 200).get_data(as_text=True)
+        self.assertIn("1 条线路立即下架", body)  # 只统计刚不可用的 B1 涉及的线路
+        self.assertEqual(self.route_row(route_id)["status"], "delisted")
+        with app.app_context():
+            holds = repo.hold_map(get_db())
+        self.assertEqual(holds[self.hid("A1")]["reasons"], ["人工停用", "Z1"])
+        self.assertEqual(holds[self.hid("B1")]["reasons"], ["Z1"])
+
+    def test_20_zone_then_trial_confirm_restores(self):
+        # B1 -> C2 -> D1，跨距 150；封闭区盖住 B1、D1 后下架，试排替换并确认复开
+        resp = self.create_route(
+            "R-zone-trial", 150,
+            [
+                [self.hid("B1"), [self.hid("A2"), self.hid("B2"), self.hid("C1")]],
+                [self.hid("C2"), [self.hid("B2"), self.hid("D2"), self.hid("C1")]],
+                [self.hid("D1"), [self.hid("C1"), self.hid("D2")]],
+            ],
+        )
+        route_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+        # 一个大封闭区同时盖住 B1(150,50) 与 D1(350,50)
+        self.zone_form("Z-top", 100, 0, 400, 100)
+        self.assertEqual(self.route_row(route_id)["status"], "delisted")
+
+        # 试排成功（备选点均在区外），但仅解除封闭不会自动复开
+        body = self.client.post(
+            f"/routes/{route_id}/trial", follow_redirects=True
+        ).get_data(as_text=True)
+        self.assertIn("试排成功", body)
+        with app.app_context():
+            zone_id = repo.list_active_zones(get_db())[0]["id"]
+        self.client.post(f"/zones/{zone_id}/release")
+        self.assertEqual(self.route_row(route_id)["status"], "delisted")
+
+        # 教练确认后才恢复在用
+        body = self.client.post(
+            f"/routes/{route_id}/confirm", follow_redirects=True
+        ).get_data(as_text=True)
+        self.assertIn("恢复在用", body)
+        self.assertEqual(self.route_row(route_id)["status"], "active")
+
+    def test_21_write_failure_rolls_back(self):
+        from unittest import mock
+
+        class FailingConn:
+            """连接代理：可对 execute 注入失败，其余属性委托真实连接。"""
+
+            def __init__(self, real, fail_fn):
+                object.__setattr__(self, "_real", real)
+                object.__setattr__(self, "_fail_fn", fail_fn)
+
+            def execute(self, sql, *args, **kwargs):
+                self._fail_fn(sql)
+                return self._real.execute(sql, *args, **kwargs)
+
+            def __getattr__(self, item):
+                return getattr(object.__getattribute__(self, "_real"), item)
+
+        resp = self.create_route(
+            "R-fail", 150, [[self.hid("A1"), []], [self.hid("B1"), []]]
+        )
+        route_id = int(resp.headers["Location"].rstrip("/").split("/")[-1])
+
+        # 场景一：人工停用的首条 UPDATE 即失败 → 岩点与线路都保持原状
+        with app.app_context():
+            real = get_db()
+            proxy = FailingConn(
+                real, lambda sql: (_ for _ in ()).throw(
+                    sqlite3.OperationalError("injected failure")
+                )
+            )
+            with self.assertRaises(sqlite3.OperationalError):
+                repo.set_hold_active(proxy, self.hid("B1"), False)
+            real.rollback()
+        with app.app_context():
+            conn = get_db()
+            self.assertEqual(
+                conn.execute(
+                    "SELECT active FROM hold WHERE id = ?", (self.hid("B1"),)
+                ).fetchone()["active"],
+                1,
+            )
+            self.assertEqual(self.route_row(route_id)["status"], "active")
+            self.assertIsNone(self.route_row(route_id)["status_note"])
+
+        # 场景二：封闭区登记的下架 UPDATE 失败 → 封闭区与下架全部回滚
+        with app.app_context():
+            real = get_db()
+
+            def fail_on_route_update(sql):
+                if sql.lstrip().upper().startswith("UPDATE ROUTE"):
+                    raise sqlite3.OperationalError("injected failure")
+
+            proxy = FailingConn(real, fail_on_route_update)
+            with self.assertRaises(sqlite3.OperationalError):
+                repo.create_zone(proxy, "Z-fail", 100, 0, 200, 200)
+            real.rollback()
+        with app.app_context():
+            conn = get_db()
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) AS n FROM closure_zone").fetchone()["n"],
+                0,
+            )
+            self.assertTrue(repo.hold_map(conn)[self.hid("B1")]["active"])
+        self.assertEqual(self.route_row(route_id)["status"], "active")
+
+        # 场景三：HTTP 层遇到异常时整体回滚并提示“保留原状”
+        with mock.patch.object(repo, "create_zone",
+                               side_effect=RuntimeError("boom")):
+            body = self.zone_form("Z-http", 100, 0, 200, 200).get_data(as_text=True)
+        self.assertIn("数据保留原状", body)
+        with app.app_context():
+            self.assertEqual(
+                get_db().execute(
+                    "SELECT COUNT(*) AS n FROM closure_zone"
+                ).fetchone()["n"],
+                0,
+            )
 
 
 if __name__ == "__main__":

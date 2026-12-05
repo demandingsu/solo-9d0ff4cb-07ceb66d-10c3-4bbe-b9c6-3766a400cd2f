@@ -2,7 +2,8 @@
 
 用法：
   python seed.py            # 仅建墙与线路，全部在用
-  python seed.py --demo     # 额外停用 B1、B2、D1，触发线路自动下架，便于直接演示试排
+  python seed.py --demo     # 额外人工停用 B1、B2、D1 并登记 EF列检修封闭区，
+                            # 触发线路自动下架，便于直接演示试排与封闭区
 重复执行是幂等的：检测到已存在数据则跳过。
 """
 from __future__ import annotations
@@ -80,11 +81,18 @@ def seed() -> None:
 
         if "--demo" in sys.argv:
             # B1、D1 是红线 A 的手点；B2 是蓝线 B 的手点（同时出现在多条线备选里）
-            # 停用后：红线 A 仍可多点替换试排，蓝线 B 在 100 跨距下无解
+            # 人工停用后：红线 A 仍可多点替换试排，蓝线 B 在 100 跨距下无解
             for name in ("B1", "B2", "D1"):
                 hid = hold_id[name]
                 affected = repo.set_hold_active(conn, hid, False)
-                print(f"停用 {name}，下架线路：{affected}")
+                print(f"人工停用 {name}，下架线路：{affected}")
+            conn.commit()
+
+            # 封闭区演示：E、F 两列检修（x: 400~620, y: 0~420，边界算区内）。
+            # 绿线C 的手点 E1/F1 全部落入，自动下架；与人工停用相互独立、可叠加。
+            zone_id, zaffected = repo.create_zone(conn, "EF列检修", 400, 0, 620, 420)
+            conn.commit()
+            print(f"登记封闭区 # {zone_id} EF列检修，下架线路：{zaffected}")
 
 
 if __name__ == "__main__":
