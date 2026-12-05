@@ -1,0 +1,14 @@
+services:
+  climbing-wall:
+    build: .
+    container_name: climbing-wall
+    ports:
+      - "5000:5000"
+    environment:
+      CLIMB_DB: /data/wall.db
+    volumes:
+      - wall-data:/data
+    restart: unless-stopped
+
+volumes:
+  wall-data:

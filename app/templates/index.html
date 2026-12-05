@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}墙面与线路 · 横移训练墙{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>墙面岩点（共 {{ holds|length }} 个，停用 {{ holds|rejectattr('active')|list|length }} 个）</h2>
+  <svg class="wall" width="{{ bounds.w }}" height="{{ bounds.h }}" role="img" aria-label="墙面岩点分布">
+    {% for h in holds %}
+      <circle cx="{{ h.x }}" cy="{{ h.y }}" r="17"
+              fill="{{ '#86efac' if h.active else '#d1d5db' }}"
+              stroke="{{ '#15803d' if h.active else '#6b7280' }}" stroke-width="2"/>
+      <text x="{{ h.x }}" y="{{ h.y + 4 }}" text-anchor="middle" class="hold-label">{{ h.name }}</text>
+    {% endfor %}
+  </svg>
+</div>
+
+<div class="card">
+  <h2>录入岩点</h2>
+  <form method="post" action="{{ url_for('create_hold') }}" class="grid-form">
+    <label>名称 <input name="name" required placeholder="如 E1"></label>
+    <label>X 坐标 <input name="x" type="number" step="0.1" required></label>
+    <label>Y 坐标 <input name="y" type="number" step="0.1" required></label>
+    <button type="submit">添加岩点</button>
+  </form>
+  <p class="note">停用岩点后，所有把它用作手点或备选点的线路会立即下架。</p>
+</div>
+
+<div class="card">
+  <h2>岩点列表</h2>
+  <table>
+    <thead><tr><th>ID</th><th>名称</th><th>X</th><th>Y</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>
+    {% for h in holds %}
+      <tr>
+        <td>{{ h.id }}</td><td>{{ h.name }}</td><td>{{ h.x }}</td><td>{{ h.y }}</td>
+        <td>
+          <span class="pill {{ 'on' if h.active else 'off' }}">
+            {{ '启用' if h.active else '停用' }}
+          </span>
+        </td>
+        <td>
+          <form class="inline" method="post" action="{{ url_for('toggle_hold', hold_id=h.id) }}">
+            <button class="{{ 'red' if h.active else 'green' }}" type="submit">
+              {{ '停用' if h.active else '重新启用' }}
+            </button>
+          </form>
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted">还没有岩点，先在上方录入。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>线路（{{ routes|length }} 条）</h2>
+  <table>
+    <thead><tr><th>ID</th><th>名称</th><th>步数</th><th>跨距上限</th><th>状态</th><th>备注</th><th></th></tr></thead>
+    <tbody>
+    {% for r in routes %}
+      <tr>
+        <td>{{ r.id }}</td>
+        <td><a href="{{ url_for('route_detail', route_id=r.id) }}">{{ r.name }}</a></td>
+        <td>{{ r.step_count }}</td>
+        <td>{{ r.max_span }}</td>
+        <td><span class="pill {{ r.status }}">{{ '在用' if r.status == 'active' else '下架' }}</span></td>
+        <td class="muted">{{ r.status_note or '' }}</td>
+        <td><a class="btn" href="{{ url_for('route_detail', route_id=r.id) }}">查看</a></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="muted">还没有线路。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% endblock %}

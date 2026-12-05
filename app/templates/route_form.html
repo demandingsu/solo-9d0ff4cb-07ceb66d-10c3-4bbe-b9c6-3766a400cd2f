@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}录入线路 · 横移训练墙{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>录入线路（每条线 1～{{ max_steps }} 步，每步最多 {{ max_candidates }} 个备选点）</h2>
+  <form method="post" action="{{ url_for('create_route') }}">
+    <div class="grid-form" style="max-width:520px; margin-bottom:16px;">
+      <label>线路名称 <input name="name" required placeholder="如 红线 A"></label>
+      <label>跨距上限 <input name="max_span" type="number" step="0.1" min="0.1" required placeholder="相邻两点最大直线距离"></label>
+    </div>
+
+    <div id="steps">
+      <div class="step-row" data-i="1">
+        <strong>第 1 步</strong>
+        <select name="hold_1" required>
+          <option value="">选手点…</option>
+          {% for h in holds %}<option value="{{ h.id }}">{{ h.name }} ({{ h.x }}, {{ h.y }})</option>{% endfor %}
+        </select>
+        <div class="cands">
+          <select name="cand_1" class="cand-select">
+            <option value="">备选点（可不选）</option>
+            {% for h in holds %}<option value="{{ h.id }}">{{ h.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <button type="button" class="gray" onclick="addCandidate(this)">+ 备选</button>
+      </div>
+    </div>
+
+    <div class="row-actions" style="margin-top:14px;">
+      <button type="button" class="gray" id="addStep" onclick="addStep()">+ 增加一步</button>
+      <button type="submit" class="green">保存线路</button>
+      <a class="btn gray" href="{{ url_for('index') }}" style="background:#475569;">取消</a>
+    </div>
+    <p class="note">备选点仅用于停用后的试排替换；手点与备选不能相同，同一步备选不重复。</p>
+  </form>
+</div>
+
+<script>
+const MAX_STEPS = {{ max_steps }};
+const MAX_CAND = {{ max_candidates }};
+const holdOptions = `{% for h in holds %}<option value="{{ h.id }}">{{ h.name }}</option>{% endfor %}`;
+const placeholders = `{% for h in holds %}<option value="{{ h.id }}">{{ h.name }} ({{ h.x }}, {{ h.y }})</option>{% endfor %}`;
+
+function addStep() {
+  const wrap = document.getElementById('steps');
+  const count = wrap.querySelectorAll('.step-row').length;
+  if (count >= MAX_STEPS) { alert('每条线路最多 ' + MAX_STEPS + ' 步'); return; }
+  const i = count + 1;
+  const div = document.createElement('div');
+  div.className = 'step-row';
+  div.dataset.i = i;
+  div.innerHTML = `
+    <strong>第 ${i} 步</strong>
+    <select name="hold_${i}" required>
+      <option value="">选手点…</option>${placeholders}
+    </select>
+    <div class="cands">
+      <select name="cand_${i}" class="cand-select">
+        <option value="">备选点（可不选）</option>${holdOptions}
+      </select>
+    </div>
+    <button type="button" class="gray" onclick="addCandidate(this)">+ 备选</button>`;
+  wrap.appendChild(div);
+  if (i >= MAX_STEPS) document.getElementById('addStep').disabled = true;
+}
+
+function addCandidate(btn) {
+  const row = btn.closest('.step-row');
+  const i = row.dataset.i;
+  const box = row.querySelector('.cands');
+  if (box.querySelectorAll('select').length >= MAX_CAND) {
+    alert('每步最多 ' + MAX_CAND + ' 个备选点'); return;
+  }
+  const sel = document.createElement('select');
+  sel.name = 'cand_' + i;
+  sel.className = 'cand-select';
+  sel.innerHTML = '<option value="">备选点（可不选）</option>' + holdOptions;
+  box.appendChild(sel);
+}
+</script>
+
+{% endblock %}

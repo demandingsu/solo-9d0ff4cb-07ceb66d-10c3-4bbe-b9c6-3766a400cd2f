@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}{{ route.name }} · 线路详情{% endblock %}
+{% block body %}
+
+<div class="card">
+  <h2>
+    线路 {{ route.name }}
+    <span class="pill {{ route.status }}">{{ '在用' if route.status == 'active' else '下架' }}</span>
+  </h2>
+  <p class="muted">
+    跨距上限 {{ route.max_span }}｜共 {{ steps|length }} 步｜
+    {% if route.status_note %}{{ route.status_note }}{% else %}状态正常{% endif %}
+  </p>
+
+  <h2 style="margin-top:18px;">手点顺序与备选点</h2>
+  <table>
+    <thead><tr><th>步</th><th>手点</th><th>坐标</th><th>手点状态</th><th>备选点（最多 4 个）</th></tr></thead>
+    <tbody>
+    {% for s in steps %}
+      <tr>
+        <td>{{ s.step_no }}</td>
+        <td>{{ s.hold.name }}</td>
+        <td>({{ s.hold.x }}, {{ s.hold.y }})</td>
+        <td>
+          <span class="pill {{ 'on' if s.hold.active else 'off' }}">
+            {{ '启用' if s.hold.active else '停用' }}
+          </span>
+        </td>
+        <td>
+          {% for c in s.candidates %}
+            <span class="pill {{ 'on' if c.active else 'off' }}">{{ c.name }}</span>
+          {% else %}<span class="muted">无</span>{% endfor %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>墙面现状与线路走向</h2>
+  {% set seq_points = current_seq %}
+  <svg class="wall" width="{{ bounds.w }}" height="{{ bounds.h }}">
+    <polyline points="{% for hid in seq_points %}{{ holds[hid].x }},{{ holds[hid].y }} {% endfor %}"
+              fill="none" stroke="{{ '#b91c1c' if route.status == 'delisted' else '#2563eb' }}"
+              stroke-width="2.5" stroke-dasharray="{{ '7 5' if route.status == 'delisted' else '0' }}"/>
+    {% for hid, h in holds.items() %}
+      <circle cx="{{ h.x }}" cy="{{ h.y }}" r="15"
+              fill="{{ '#86efac' if h.active else '#d1d5db' }}"
+              stroke="{{ '#15803d' if h.active else '#6b7280' }}" stroke-width="1.8"/>
+      <text x="{{ h.x }}" y="{{ h.y + 4 }}" text-anchor="middle" class="hold-label">{{ h.name }}</text>
+    {% endfor %}
+    {% for hid in seq_points %}
+      <circle cx="{{ holds[hid].x }}" cy="{{ holds[hid].y }}" r="22" fill="none"
+              stroke="{{ '#b91c1c' if not holds[hid].active else '#2563eb' }}" stroke-width="2"/>
+    {% endfor %}
+  </svg>
+  <p class="note">蓝圈为在线手点，红圈为停用手点；下架线路以红色虚线绘制。</p>
+  {% if current_err %}
+    <p class="bad">现状复核：{{ current_err }}</p>
+  {% elif route.status == 'delisted' %}
+    <p class="muted">现状复核发现问题见上方备注；可尝试自动试排。</p>
+  {% else %}
+    <p class="ok-text">现状复核通过：无重复岩点，所有相邻间距均在跨距 {{ max_span }} 内。</p>
+  {% endif %}
+</div>
+
+{% if route.status == 'delisted' %}
+<div class="card">
+  <h2>试排（只替换停用手点）</h2>
+  <p class="note">
+    规则：启用手点保持不动；停用手点只能从该步备选点中选启用岩点替换；
+    整条线路同一岩点不得重复；相邻两点直线距离 ≤ {{ max_span }}。无解则线路保持下架。
+  </p>
+  <form method="post" action="{{ url_for('make_trial', route_id=route.id) }}" class="inline">
+    <button type="submit" class="amber">{{ '重新试排' if trial_seq else '开始试排' }}</button>
+  </form>
+
+  {% if trial_rows %}
+    <h2 style="margin-top:20px;">试排方案（待教练确认）</h2>
+    <table>
+      <thead><tr><th>步</th><th>原手点</th><th>替换后</th><th>是否替换</th><th>替换点离原点距离</th></tr></thead>
+      <tbody>
+      {% for r in trial_rows %}
+        <tr>
+          <td>{{ r.step_no }}</td>
+          <td>{{ r.original.name }}{% if not r.original.active %} <span class="pill off">停用</span>{% endif %}</td>
+          <td>{{ r.new.name }}</td>
+          <td>{{ '替换' if r.moved else '不变' }}</td>
+          <td>{{ '%.2f'|format(r.move_distance) if r.moved else '—' }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+
+    <h2 style="margin-top:18px;">改后各步间距</h2>
+    <table>
+      <thead><tr><th>相邻步</th><th>直线距离</th><th>跨距上限 {{ max_span }}</th></tr></thead>
+      <tbody>
+      {% for g in trial_gaps %}
+        <tr>
+          <td>第 {{ g.from }} 步 → 第 {{ g.to }} 步</td>
+          <td>{{ '%.2f'|format(g.distance) }}</td>
+          <td class="{{ 'ok-text' if g.distance <= max_span + 1e-9 else 'bad' }}">
+            {{ '达标' if g.distance <= max_span + 1e-9 else '超限' }}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+
+    <svg class="wall" width="{{ bounds.w }}" height="{{ bounds.h }}" style="margin-top:16px;">
+      <polyline points="{% for hid in trial_seq %}{{ holds[hid].x }},{{ holds[hid].y }} {% endfor %}"
+                fill="none" stroke="#15803d" stroke-width="2.5"/>
+      {% for hid, h in holds.items() %}
+        <circle cx="{{ h.x }}" cy="{{ h.y }}" r="15"
+                fill="{{ '#86efac' if h.active else '#d1d5db' }}"
+                stroke="{{ '#15803d' if h.active else '#6b7280' }}" stroke-width="1.8"/>
+        <text x="{{ h.x }}" y="{{ h.y + 4 }}" text-anchor="middle" class="hold-label">{{ h.name }}</text>
+      {% endfor %}
+      {% for hid in trial_seq %}
+        <circle cx="{{ holds[hid].x }}" cy="{{ holds[hid].y }}" r="22" fill="none"
+                stroke="#15803d" stroke-width="2"/>
+      {% endfor %}
+    </svg>
+
+    <form method="post" action="{{ url_for('confirm_trial', route_id=route.id) }}" style="margin-top:14px;">
+      <button type="submit" class="green">教练确认：按墙面现状复核整条试排并恢复在用</button>
+    </form>
+    <p class="note">确认时会再次复核：若期间又有岩点停用导致方案失效，将拒绝恢复并提示重新试排。</p>
+  {% endif %}
+</div>
+{% endif %}
+
+<p><a class="btn gray" style="background:#475569;" href="{{ url_for('index') }}">← 返回总览</a></p>
+
+{% endblock %}
